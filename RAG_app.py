@@ -1,4 +1,7 @@
 import os
+import secrets
+from base64 import b64encode
+from fastapi.responses import Response
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -14,6 +17,25 @@ from langchain_community.document_loaders import PyPDFLoader, Docx2txtLoader, Te
 from pydantic import BaseModel, Field
 
 app = FastAPI()
+
+
+@app.middleware("http")
+async def protect_hosted_app(request, call_next):
+    if request.url.path == "/healthz":
+        return Response("ok")
+    password = os.getenv("FOLIO_PASSWORD")
+    if password or os.getenv("RENDER"):
+        if not password or len(password) < 16:
+            return Response("Configure FOLIO_PASSWORD with at least 16 characters.", 503)
+        expected = b"Basic " + b64encode(("folio:" + password).encode())
+        if not secrets.compare_digest(request.headers.get("authorization", "").encode(), expected):
+            return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Folio"'})
+        if request.method not in ("GET", "HEAD") and request.headers.get("origin") != "https://" + request.headers.get("host", ""):
+            return Response(status_code=403)
+    return await call_next(request)
+
+
+
 db = chromadb.PersistentClient(path="data/library")
 providers = {
     "Cohere": "https://api.cohere.ai/compatibility/v1",

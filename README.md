@@ -22,4 +22,14 @@ General chat needs no files. Each upload creates a new library in data/library.
 The first upload downloads MiniLM. Earlier provider-specific indexes require re-upload.
 Up to five recent turns and retrieved excerpts go to the selected provider.
 Optional Cohere reranking sends the query and candidates to Cohere.
-Use locally only. Anyone with server access can query all libraries.
+The local default has no login. Keep it on localhost.
+
+## Render deployment
+
+[Deploy to Render](https://render.com/deploy?repo=https://github.com/Tharun2005x/RAG-CHATBOT)
+
+Set COHERE_API_KEY and a unique FOLIO_PASSWORD of at least 16 ASCII characters in Render.
+Sign in as folio. All sessions share one library and provider quota. Only share access
+with trusted users. Storage is temporary and can reset on restart. Large indexes can
+exceed free instance memory. Add GOOGLE_API_KEY or an inference-only HF_TOKEN as
+optional environment variables to enable other providers. Never upload your .env file.
