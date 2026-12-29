@@ -16,8 +16,14 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
-# Streamlit / local runtime
-.streamlit/
 
 # Generated app data
 data/tmp/
+.env
+.env.*
+!.env.example
+
+node_modules/
+dist/
+data/library/
+.venv/

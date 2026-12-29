@@ -1,29 +1,14 @@
+FROM node:24-slim AS ui
+WORKDIR /ui
+COPY package*.json ./
+RUN npm ci
+COPY index.html main.jsx Landscape.jsx style.css vite.config.mjs ./
+RUN npm run build
 FROM python:3.11-slim
-
-# Set working directory
 WORKDIR /app
-
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-    build-essential \
-    && rm -rf /var/lib/apt/lists/*
-
-# Copy requirements file
 COPY requirements.txt .
-
-# Install Python dependencies
 RUN pip install --no-cache-dir -r requirements.txt
-
-# Copy application files
-COPY . .
-
-# Expose Streamlit default port
+COPY RAG_app.py .
+COPY --from=ui /ui/dist dist
 EXPOSE 8501
-
-# Set Streamlit configuration
-ENV STREAMLIT_SERVER_PORT=8501
-ENV STREAMLIT_SERVER_ADDRESS=0.0.0.0
-ENV STREAMLIT_SERVER_HEADLESS=true
-
-# Run Streamlit app
-CMD ["streamlit", "run", "RAG_app.py"]
+CMD ["uvicorn","RAG_app:app","--host","0.0.0.0","--port","8501"]
