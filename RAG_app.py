@@ -1,6 +1,10 @@
 import os
 import secrets
-from base64 import b64encode
+from collections import deque
+from hashlib import sha256
+from time import monotonic
+from fastapi import Request
+from fastapi.responses import JSONResponse
 from fastapi.responses import Response
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,21 +23,48 @@ from pydantic import BaseModel, Field
 app = FastAPI()
 
 
-@app.middleware("http")
-async def protect_hosted_app(request, call_next):
-    if request.url.path == "/healthz":
-        return Response("ok")
-    password = os.getenv("FOLIO_PASSWORD")
-    if password or os.getenv("RENDER"):
-        if not password or len(password) < 16:
-            return Response("Configure FOLIO_PASSWORD with at least 16 characters.", 503)
-        expected = b"Basic " + b64encode(("folio:" + password).encode())
-        if not secrets.compare_digest(request.headers.get("authorization", "").encode(), expected):
-            return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Folio"'})
-        if request.method not in ("GET", "HEAD") and request.headers.get("origin") != "https://" + request.headers.get("host", ""):
-            return Response(status_code=403)
-    return await call_next(request)
+HOSTED = bool(os.getenv("RENDER"))
+MODELS = {"Cohere": "command-a-03-2025", "Google": "gemini-2.5-flash",
+          "Hugging Face": "Qwen/Qwen2.5-72B-Instruct"}
+# Sliding windows shared by all visitors in this server process.
+limits = {"/api/chat": (deque(), 100, 20), "/api/library": (deque(), 12, 3)}
 
+
+@app.middleware("http")
+async def public_access(request: Request, call_next):
+    path = request.url.path
+    if path == "/healthz":
+        return Response("ok")
+    if not HOSTED:
+        request.state.owner = "local"
+        return await call_next(request)
+    cookie = "__Host-folio"
+    session = request.cookies.get(cookie)
+    if not session or len(session) != 64:
+        session = secrets.token_hex(32)
+    owner = sha256(session.encode()).hexdigest()
+    request.state.owner = owner
+    if request.method == "POST":
+        if request.headers.get("origin") != "https://" + request.headers.get("host", ""):
+            return JSONResponse({"detail": "Invalid origin."}, 403)
+        maximum = 11000000 if path == "/api/library" else 150000
+        length = request.headers.get("content-length", "")
+        if not length.isdecimal() or len(length) > 9 or int(length) > maximum:
+            return JSONResponse({"detail": "Request too large. Send a smaller batch."}, 413)
+        if path in limits:
+            events, total, individual = limits[path]
+            now = monotonic()
+            while events and events[0][0] <= now - 3600:
+                events.popleft()
+            if len(events) >= total or sum(user == owner for _, user in events) >= individual:
+                return JSONResponse({"detail": "Hourly demo limit reached. Try again later."}, 429)
+            events.append((now, owner))
+    response = await call_next(request)
+    if path == "/" or path.startswith("/api/"):
+        response.headers["Cache-Control"] = "private, no-store"
+        if session != request.cookies.get(cookie):
+            response.set_cookie(cookie, session, secure=True, httponly=True, samesite="lax")
+    return response
 
 
 db = chromadb.PersistentClient(path="data/library")
@@ -45,12 +76,13 @@ providers = {
 
 
 @app.get("/api/library")
-def library():
-    return [{"id": c.name, "name": c.metadata["label"]} for c in db.list_collections()]
+def library(request: Request):
+    return [{"id": c.name, "name": c.metadata["label"]} for c in db.list_collections()
+            if c.metadata.get("owner", "local") == request.state.owner]
 
 
 @app.post("/api/library")
-def upload(files: list[UploadFile]):
+def upload(request: Request, files: list[UploadFile]):
     docs = []
     splitter = RecursiveCharacterTextSplitter(chunk_size=800, chunk_overlap=120)
     with TemporaryDirectory() as folder:
@@ -74,10 +106,10 @@ def upload(files: list[UploadFile]):
             for chunk in chunks:
                 chunk.metadata["source"] = file.filename
             docs.extend(chunks)
-    if not docs or len(docs) > 3000:
+    if not docs or len(docs) > (200 if HOSTED else 3000):
         raise HTTPException(400, "Choose a smaller set of text documents.")
     label = ", ".join(f.filename for f in files)
-    collection = db.create_collection(uuid4().hex, metadata={"label": label})
+    collection = db.create_collection(uuid4().hex, metadata={"label": label, "owner": request.state.owner})
     try:
         for start in range(0, len(docs), 64):
             batch = docs[start:start+64]
@@ -131,9 +163,11 @@ def post(url, key, payload):
 
 
 @app.post("/api/chat")
-def chat(req: Chat):
+def chat(req: Chat, request: Request):
     if req.provider not in providers:
         raise HTTPException(400, "Unknown provider.")
+    if HOSTED and req.model != MODELS[req.provider]:
+        raise HTTPException(400, "Use the default model for this provider.")
     key = provider_key(req.provider)
     sources = []
     history = req.history[-5:]
@@ -141,6 +175,8 @@ def chat(req: Chat):
     if req.library:
         try:
             collection = db.get_collection(req.library)
+            if collection.metadata.get("owner", "local") != request.state.owner:
+                raise ValueError
         except ValueError:
             raise HTTPException(404, "Choose an existing library.")
         query = req.question + " " + (history[-1][0][:200] if history else "")
@@ -148,7 +184,7 @@ def chat(req: Chat):
         for body, meta in zip(result["documents"][0], result["metadatas"][0]):
             name = meta["source"]
             if "page" in meta:
-                name += f' · p. {meta["page"]+1}'
+                name += f' Â· p. {meta["page"]+1}'
             sources.append({"name": name, "text": body})
         if req.retrieval == "Cohere":
             ranked = post("https://api.cohere.com/v2/rerank", provider_key("Cohere"),
@@ -162,7 +198,7 @@ def chat(req: Chat):
         messages.extend([dict(role="user", content=question), dict(role="assistant", content=answer)])
     messages.append(dict(role="user", content=req.question))
     data = post(providers[req.provider] + "/chat/completions", key,
-                dict(model=req.model, messages=messages, temperature=req.temperature, top_p=req.top_p))
+                dict(model=req.model, messages=messages, temperature=req.temperature, top_p=req.top_p, max_tokens=1024))
     try:
         answer = data["choices"][0]["message"]["content"]
         if not answer:

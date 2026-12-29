@@ -28,8 +28,12 @@ The local default has no login. Keep it on localhost.
 
 [Deploy to Render](https://render.com/deploy?repo=https://github.com/Tharun2005x/RAG-CHATBOT)
 
-Set COHERE_API_KEY and a unique FOLIO_PASSWORD of at least 16 ASCII characters in Render.
-Sign in as folio. All sessions share one library and provider quota. Only share access
-with trusted users. Storage is temporary and can reset on restart. Large indexes can
-exceed free instance memory. Add GOOGLE_API_KEY or an inference-only HF_TOKEN as
-optional environment variables to enable other providers. Never upload your .env file.
+Set COHERE_API_KEY on Render. Public visitors use your API quota. Configure spending
+limits with your providers. Only add an inference-only HF_TOKEN or GOOGLE_API_KEY
+if you intend to share their quota. Never publish your .env file.
+
+Render uses anonymous browser cookies for library access. Do not upload sensitive
+documents. Closing a session may lose access without deleting stored files.
+Storage is temporary. Each process allows 100 chat requests and 12 upload batches
+per rolling hour, with 20 chats and 3 uploads per browser session. Limits reset
+when the service restarts. Only the default model for each provider is available.
